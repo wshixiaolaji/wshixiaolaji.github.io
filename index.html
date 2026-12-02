@@ -3,11 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="refresh" content="0; url=/dist/">
   <title>RTC GPU Studio</title>
 </head>
 <body>
-  <p>正在打开 RTC GPU Studio… <a href="/dist/">如果没有自动跳转，请点击此处</a></p>
-  <script>window.location.replace('/dist/');</script>
+  <p>正在打开 RTC GPU Studio… <a id="appLink" href="/dist/">如果没有自动跳转，请点击此处</a></p>
+  <script>
+    const target = new URL('/dist/', window.location.href);
+    target.search = window.location.search;
+    target.hash = window.location.hash;
+    document.getElementById('appLink').href = target.href;
+    window.location.replace(target.href);
+  </script>
 </body>
 </html>

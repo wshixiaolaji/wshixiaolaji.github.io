@@ -10,7 +10,7 @@
 <div class="backend-control"><div class="section-title">渲染后端 <span>DUAL LIVE</span></div><div class="backend-note">同一视频流同时送入两套独立 Canvas：左侧 WebGPU，右侧 WebGL。</div><div class="backend-pills"><span>GPU <b id="gpuAvailability">等待检测</b></span><span>GL <b id="glAvailability">等待检测</b></span></div></div><div class="pipeline-wrap"><div class="section-title">处理管线 <span>LIVE STATUS</span></div><div class="pipeline"><div class="step" id="stepCapture"><div class="step-icon">◉</div><div><div class="step-name">摄像头采集</div><div class="step-detail">getUserMedia · MediaStream</div></div><span class="step-state">IDLE</span></div><div class="step" id="stepRtc"><div class="step-icon">↔</div><div><div class="step-name">WebRTC 传输</div><div class="step-detail">P2P · LAN peer connection</div></div><span class="step-state">IDLE</span></div><div class="step" id="stepGpu"><div class="step-icon">▦</div><div><div class="step-name">GPU 效果处理</div><div class="step-detail" id="gpuDetail">WebGPU / WebGL</div></div><span class="step-state">IDLE</span></div><div class="step" id="stepCanvas"><div class="step-icon">▤</div><div><div class="step-name">Canvas 输出</div><div class="step-detail">Canvas · 实时渲染</div></div><span class="step-state">IDLE</span></div></div></div><div class="log-wrap"><div class="section-title">运行日志 <span>CONSOLE</span></div><div style="height:8px"></div><div class="log" id="log"><div><b>[--:--:--]</b> <span class="warn">等待启动媒体管线…</span></div><div><b>[SYSTEM]</b> WebGPU 优先，WebGL 自动回退</div></div></div></aside></main>
 <section class="compare-panel panel"><div class="compare-head"><div><div class="eyebrow">API / PERFORMANCE</div><h2>WebGL 与 WebGPU · 使用与性能对比</h2><p>同一摄像头流、相同分辨率，在同一渲染循环中同时送入左右两个窗口。</p></div><button class="button primary" id="benchBtn" disabled>采集 5 秒实时数据</button></div><div class="bench-grid"><article class="bench-card"><div class="bench-title"><b>WebGPU</b><span id="gpuAvailability">等待检测</span></div><div class="bench-metrics"><div><strong id="gpuBenchFps">—</strong><small>提交 FPS</small></div><div><strong id="gpuBenchMs">—</strong><small>CPU 提交 ms/帧</small></div></div></article><article class="bench-card"><div class="bench-title"><b>WebGL</b><span id="glAvailability">等待检测</span></div><div class="bench-metrics"><div><strong id="glBenchFps">—</strong><small>提交 FPS</small></div><div><strong id="glBenchMs">—</strong><small>CPU 提交 ms/帧</small></div></div></article></div><div class="api-compare"><div class="api-row api-label"><span>比较项</span><span>WebGL</span><span>WebGPU</span></div><div class="api-row"><b>初始化</b><span>获取 WebGL context，编译 GLSL shader</span><span>申请 adapter/device，配置 pipeline</span></div><div class="api-row"><b>每帧提交</b><span>绑定纹理与状态，调用 drawArrays</span><span>导入视频纹理，编码 render pass 并 submit</span></div><div class="api-row"><b>特点</b><span>生态成熟、兼容范围较广，适合作为兼容路径</span><span>现代 GPU 接口，支持 compute，适合更复杂的 GPU 工作流；需浏览器与设备支持</span></div></div><p class="bench-footnote">采样时两个窗口同时渲染，因此结果包含双后端并行负载。FPS 是渲染循环中各后端的帧提交率估算；“CPU 提交 ms/帧”只计 JS 侧编码/提交时间，不等于 GPU 执行时间。结果受浏览器、设备、分辨率和温度影响；请保持页面前台。WebGPU 可用性也受浏览器和设备支持情况影响。</p></section><section class="explain"><article class="explain-card"><span class="num">01 — CAPTURE</span><b>采集 MediaStream</b><p>浏览器通过 getUserMedia 获取摄像头画面与麦克风音轨；麦克风音量会实时显示。权限只在你点击启动后请求。</p></article><article class="explain-card"><span class="num">02 — TRANSPORT</span><b>跨设备 WebRTC</b><p>手机与电脑通过短时云端信令交换连接信息，媒体流由两台设备点对点传输，不经过信令服务器中转。</p></article><article class="explain-card"><span class="num">03 — RENDER</span><b>GPU 处理并绘制</b><p>MediaPipe 在本机识别人脸关键点；贴纸画在透明 Canvas 上层，跟随额头、眼睛或脸颊移动。</p></article></section><p class="note">提示：浏览器需要在 <code>HTTPS</code> 或 <code>localhost</code> 安全上下文中运行，并允许摄像头权限。跨设备连接需要公网信令服务；当网络阻止点对点连接时，还需要 TURN 中继。人脸关键点在本机计算，首次使用会从 Google CDN 下载追踪模型。</p></div><div class="toast" id="toast"></div>
 <script>
-(()=>{const $=s=>document.querySelector(s),video=$('#remoteVideo'),audioPlayBtn=$('#audioPlayBtn'),fallbackGPU=$('#fallbackGPU'),fallbackGL=$('#fallbackGL'),startBtn=$('#startBtn'),stopBtn=$('#stopBtn'),joinBtn=$('#joinBtn'),cameraSelect=$('#cameraSelect'),microphoneSelect=$('#microphoneSelect'),strength=$('#strength'),overlayGPU=$('#stickerGPU'),overlayGL=$('#stickerGL'),ctxGPU=$('#stickerGPU').getContext('2d'),ctxGL=$('#stickerGL').getContext('2d');let canvasGPU=$('#outputGPU'),canvasGL=$('#outputGL'),stageAspect=0,backendChecked=false,stream=null,pc1=null,pc2=null,peerConnection=null,peerConnections=new Map(),peerCandidateQueues=new Map(),viewerCount=0,sessionId='',sessionToken='',role=null,signalActive=false,signalQueue=Promise.resolve(),pendingRemoteCandidates=[],renderer=null,renderers={WebGPU:null,WebGL:null},stats={WebGPU:{frames:0,last:performance.now(),fps:0},WebGL:{frames:0,last:performance.now(),fps:0}},raf=0,running=false,sticker='heart',faceLandmarker=null,lastDetect=0,lastVideoTime=-1,audioContext=null,analyser=null,audioData=null,benchCollect=false,benchFrames={WebGPU:0,WebGL:0},benchCpuMs={WebGPU:0,WebGL:0};const modes={natural:0,mono:1,warm:2,neon:3};
+(()=>{const $=s=>document.querySelector(s),video=$('#remoteVideo'),audioPlayBtn=$('#audioPlayBtn'),fallbackGPU=$('#fallbackGPU'),fallbackGL=$('#fallbackGL'),startBtn=$('#startBtn'),stopBtn=$('#stopBtn'),joinBtn=$('#joinBtn'),cameraSelect=$('#cameraSelect'),microphoneSelect=$('#microphoneSelect'),strength=$('#strength'),overlayGPU=$('#stickerGPU'),overlayGL=$('#stickerGL'),ctxGPU=$('#stickerGPU').getContext('2d'),ctxGL=$('#stickerGL').getContext('2d');let canvasGPU=$('#outputGPU'),canvasGL=$('#outputGL'),stageAspect=0,backendChecked=false,stream=null,pc1=null,pc2=null,peerConnection=null,peerConnections=new Map(),peerCandidateQueues=new Map(),viewerCount=0,sessionId='',sessionToken='',role=null,signalActive=false,pollController=null,pollGeneration=0,signalQueue=Promise.resolve(),pendingRemoteCandidates=[],renderer=null,renderers={WebGPU:null,WebGL:null},stats={WebGPU:{frames:0,last:performance.now(),fps:0},WebGL:{frames:0,last:performance.now(),fps:0}},raf=0,running=false,sticker='heart',faceLandmarker=null,lastDetect=0,lastVideoTime=-1,audioContext=null,analyser=null,audioData=null,benchCollect=false,benchFrames={WebGPU:0,WebGL:0},benchCpuMs={WebGPU:0,WebGL:0};const modes={natural:0,mono:1,warm:2,neon:3};
 function log(msg,kind='ok'){const d=new Date().toLocaleTimeString('en-GB',{hour12:false}),box=$('#log'),item=document.createElement('div');item.innerHTML=`<b>[${d}]</b> <span class="${kind}">${msg}</span>`;box.prepend(item);while(box.children.length>5)box.lastElementChild.remove()}function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2600)}function step(id,state,on){const s=$('#'+id);s.classList.toggle('active',!!on);s.querySelector('.step-state').textContent=state}
 async function listCameras(){try{const ds=await navigator.mediaDevices.enumerateDevices(),cams=ds.filter(d=>d.kind==='videoinput'),mics=ds.filter(d=>d.kind==='audioinput'),cam=cameraSelect.value,mic=microphoneSelect.value;cameraSelect.innerHTML='<option value="">默认摄像头</option>'+cams.map((d,i)=>`<option value="${d.deviceId}">${d.label||`摄像头 ${i+1}`}</option>`).join('');microphoneSelect.innerHTML='<option value="">默认麦克风</option>'+mics.map((d,i)=>`<option value="${d.deviceId}">${d.label||`麦克风 ${i+1}`}</option>`).join('');cameraSelect.value=cam;microphoneSelect.value=mic}catch{}}
 async function loopback(src){const gather=pc=>new Promise(resolve=>{if(pc.iceGatheringState==='complete')return resolve();const done=()=>{if(pc.iceGatheringState==='complete'){pc.removeEventListener('icegatheringstatechange',done);resolve()}};pc.addEventListener('icegatheringstatechange',done);setTimeout(resolve,3500)});pc1=new RTCPeerConnection({iceServers:[]});pc2=new RTCPeerConnection({iceServers:[]});pc1.onicecandidate=e=>e.candidate&&pc2.addIceCandidate(e.candidate).catch(()=>{});pc2.onicecandidate=e=>e.candidate&&pc1.addIceCandidate(e.candidate).catch(()=>{});pc2.ontrack=e=>{video.srcObject=e.streams[0];video.play().catch(()=>{});$('#stepRtc .step-state').textContent='CONNECTED'};src.getTracks().forEach(t=>pc1.addTrack(t,src));await pc1.setLocalDescription(await pc1.createOffer());await gather(pc1);await pc2.setRemoteDescription(pc1.localDescription);await pc2.setLocalDescription(await pc2.createAnswer());await gather(pc2);await pc1.setRemoteDescription(pc2.localDescription);step('stepRtc','CONNECTING',true);log('WebRTC offer / answer 已交换')}
@@ -25,20 +25,267 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function benchmark(){if(!running||!renderers.WebGPU||!renderers.WebGL){toast('需要启动摄像头，并确保两种后端都可用');return}const btn=$('#benchBtn');btn.disabled=true;stopBtn.disabled=true;btn.textContent='采样中…';benchFrames={WebGPU:0,WebGL:0};benchCpuMs={WebGPU:0,WebGL:0};await wait(400);benchCollect=true;const begin=performance.now();await wait(5000);benchCollect=false;const seconds=(performance.now()-begin)/1000;for(const type of ['WebGPU','WebGL']){const fps=benchFrames[type]/seconds,ms=benchFrames[type]?benchCpuMs[type]/benchFrames[type]:0,prefix=type==='WebGPU'?'gpu':'gl';$('#'+prefix+'BenchFps').textContent=fps.toFixed(1);$('#'+prefix+'BenchMs').textContent=ms.toFixed(2)}btn.textContent='重新采集 5 秒数据';btn.disabled=false;stopBtn.disabled=false;log('双窗口并行性能采样完成','ok')}
 function syncStageAspect(){if(!video.videoWidth||!video.videoHeight)return;const ratio=video.videoWidth/video.videoHeight;if(Math.abs(ratio-stageAspect)<.001)return;stageAspect=ratio;document.querySelectorAll('.render-stage').forEach(stage=>stage.style.aspectRatio=`${video.videoWidth} / ${video.videoHeight}`)}
 function resize(){const d=Math.min(devicePixelRatio||1,2);for(const [canvas,layer] of [[canvasGPU,overlayGPU],[canvasGL,overlayGL]]){const stage=canvas.parentElement;if(!stage.clientWidth||!stage.clientHeight)continue;const w=Math.round(stage.clientWidth*d),h=Math.round(stage.clientHeight*d);for(const c of [canvas,layer])if(c.width!==w||c.height!==h){c.width=w;c.height=h}}}
-function draw(){if(!running)return;if(video.readyState<2){window.__faceLandmarks=null;canvasGPU.style.visibility='hidden';canvasGL.style.visibility='hidden';fallbackGPU.style.display=video.srcObject?'block':'none';fallbackGL.style.display=video.srcObject?'block':'none';ctxGPU.clearRect(0,0,overlayGPU.width,overlayGPU.height);ctxGL.clearRect(0,0,overlayGL.width,overlayGL.height);raf=requestAnimationFrame(draw);return}syncStageAspect();resize();canvasGPU.style.visibility='visible';canvasGL.style.visibility='visible';fallbackGPU.style.display=renderers.WebGPU?'none':'block';fallbackGL.style.display=renderers.WebGL?'none':'block';const nowDetect=performance.now();if(faceLandmarker&&video.currentTime!==lastVideoTime&&nowDetect-lastDetect>80){try{const found=faceLandmarker.detectForVideo(video,nowDetect);window.__faceLandmarks=found.faceLandmarks?.[0]||null;lastVideoTime=video.currentTime;lastDetect=nowDetect;if(window.__faceLandmarks)$('#faceHint').textContent='已锁定人脸 · 贴纸跟随中';else $('#faceHint').textContent='未检测到人脸，请面向摄像头'}catch(e){console.warn(e)}}drawSticker(ctxGPU,overlayGPU,window.__faceLandmarks||null);drawSticker(ctxGL,overlayGL,window.__faceLandmarks||null);updateMicMeter();for(const type of ['WebGPU','WebGL']){const r=renderers[type];if(!r)continue;const submitStart=performance.now();try{if(r.type==='WebGPU'){const{device,ctx,pipeline,sampler,buffer}=r,ext=device.importExternalTexture({source:video}),bg=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:ext},{binding:1,resource:sampler},{binding:2,resource:{buffer}}]});device.queue.writeBuffer(buffer,0,new Float32Array([modes.natural,1,0,0]));let enc=device.createCommandEncoder(),pass=enc.beginRenderPass({colorAttachments:[{view:ctx.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store'}]});pass.setPipeline(pipeline);pass.setBindGroup(0,bg);pass.draw(3);pass.end();device.queue.submit([enc.finish()])}else{let{gl,p,t}=r;gl.viewport(0,0,r.canvas.width,r.canvas.height);gl.useProgram(p);gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,video);gl.uniform1i(gl.getUniformLocation(p,'t'),0);gl.uniform1f(gl.getUniformLocation(p,'m'),0);gl.uniform1f(gl.getUniformLocation(p,'a'),1);gl.drawArrays(gl.TRIANGLES,0,3)}}catch(e){console.error(type,e);$('#'+(type==='WebGPU'?'gpuLive':'glLive')).textContent='RENDER ERROR'}const ms=performance.now()-submitStart,st=stats[type];st.frames++;if(benchCollect){benchFrames[type]++;benchCpuMs[type]+=ms}const now=performance.now();if(now-st.last>=1000){st.fps=st.frames*1000/(now-st.last);st.frames=0;st.last=now;$('#'+(type==='WebGPU'?'gpuLive':'glLive')).textContent=st.fps.toFixed(0)+' FPS · '+ms.toFixed(2)+' ms JS';const prefix=type==='WebGPU'?'gpu':'gl';$('#'+prefix+'BenchFps').textContent=st.fps.toFixed(1);$('#'+prefix+'BenchMs').textContent=ms.toFixed(2)}}$('#sizeLabel').textContent=video.videoWidth+' × '+video.videoHeight;raf=requestAnimationFrame(draw)}
+function disableRenderer(type, error) {
+  if (!renderers[type]) return;
+  renderers[type] = null;
+  const gpu = type === 'WebGPU', fallback = gpu ? fallbackGPU : fallbackGL, canvas = gpu ? canvasGPU : canvasGL;
+  canvas.style.visibility = 'hidden';
+  fallback.srcObject = video.srcObject;
+  fallback.style.display = 'block';
+  fallback.play().catch(() => {});
+  $('#' + (gpu ? 'gpuLive' : 'glLive')).textContent = 'VIDEO FALLBACK';
+  $('#' + (gpu ? 'gpuAvailability' : 'glAvailability')).textContent = 'FALLBACK';
+  $('#benchBtn').disabled = true;
+  $('#rendererChip').textContent = renderers.WebGPU ? 'WEBGPU + VIDEO' : renderers.WebGL ? 'VIDEO + WEBGL' : 'VIDEO ONLY';
+  log(type + ' 渲染异常，已切换为原生视频：' + error.message, 'warn');
+}
+function draw(){if(!running)return;if(video.readyState<2){window.__faceLandmarks=null;canvasGPU.style.visibility='hidden';canvasGL.style.visibility='hidden';fallbackGPU.style.display=video.srcObject?'block':'none';fallbackGL.style.display=video.srcObject?'block':'none';ctxGPU.clearRect(0,0,overlayGPU.width,overlayGPU.height);ctxGL.clearRect(0,0,overlayGL.width,overlayGL.height);raf=requestAnimationFrame(draw);return}syncStageAspect();resize();canvasGPU.style.visibility=renderers.WebGPU?'visible':'hidden';canvasGL.style.visibility=renderers.WebGL?'visible':'hidden';fallbackGPU.style.display=renderers.WebGPU?'none':'block';fallbackGL.style.display=renderers.WebGL?'none':'block';const nowDetect=performance.now();if(faceLandmarker&&video.currentTime!==lastVideoTime&&nowDetect-lastDetect>80){try{const found=faceLandmarker.detectForVideo(video,nowDetect);window.__faceLandmarks=found.faceLandmarks?.[0]||null;lastVideoTime=video.currentTime;lastDetect=nowDetect;if(window.__faceLandmarks)$('#faceHint').textContent='已锁定人脸 · 贴纸跟随中';else $('#faceHint').textContent='未检测到人脸，请面向摄像头'}catch(e){console.warn(e)}}drawSticker(ctxGPU,overlayGPU,window.__faceLandmarks||null);drawSticker(ctxGL,overlayGL,window.__faceLandmarks||null);updateMicMeter();for(const type of ['WebGPU','WebGL']){const r=renderers[type];if(!r)continue;const submitStart=performance.now();try{if(r.type==='WebGPU'){const{device,ctx,pipeline,sampler,buffer}=r,ext=device.importExternalTexture({source:video}),bg=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:ext},{binding:1,resource:sampler},{binding:2,resource:{buffer}}]});device.queue.writeBuffer(buffer,0,new Float32Array([modes.natural,1,0,0]));let enc=device.createCommandEncoder(),pass=enc.beginRenderPass({colorAttachments:[{view:ctx.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store'}]});pass.setPipeline(pipeline);pass.setBindGroup(0,bg);pass.draw(3);pass.end();device.queue.submit([enc.finish()])}else{let{gl,p,t}=r;gl.viewport(0,0,r.canvas.width,r.canvas.height);gl.useProgram(p);gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,video);gl.uniform1i(gl.getUniformLocation(p,'t'),0);gl.uniform1f(gl.getUniformLocation(p,'m'),0);gl.uniform1f(gl.getUniformLocation(p,'a'),1);gl.drawArrays(gl.TRIANGLES,0,3)}}catch(e){disableRenderer(type,e);continue}const ms=performance.now()-submitStart,st=stats[type];st.frames++;if(benchCollect){benchFrames[type]++;benchCpuMs[type]+=ms}const now=performance.now();if(now-st.last>=1000){st.fps=st.frames*1000/(now-st.last);st.frames=0;st.last=now;$('#'+(type==='WebGPU'?'gpuLive':'glLive')).textContent=st.fps.toFixed(0)+' FPS · '+ms.toFixed(2)+' ms JS';const prefix=type==='WebGPU'?'gpu':'gl';$('#'+prefix+'BenchFps').textContent=st.fps.toFixed(1);$('#'+prefix+'BenchMs').textContent=ms.toFixed(2)}}$('#sizeLabel').textContent=video.videoWidth+' × '+video.videoHeight;raf=requestAnimationFrame(draw)}
 function showLivePreview(){syncStageAspect();$('#emptyGPU').style.display='none';$('#emptyGL').style.display='none';fallbackGPU.srcObject=video.srcObject;fallbackGL.srcObject=video.srcObject;fallbackGPU.style.display=renderers.WebGPU?'none':'block';fallbackGL.style.display=renderers.WebGL?'none':'block';fallbackGPU.play().catch(()=>{});fallbackGL.play().catch(()=>{});canvasGPU.style.visibility='visible';canvasGL.style.visibility='visible';step('stepCanvas','LIVE OUTPUT',true);log('实时视频已接入；可用后端同步渲染')}
-async function api(path,options={}){const headers={...(options.headers||{})};if(options.body)headers['content-type']='application/json';const base=(window.RTC_CONFIG?.signalBase||'').replace(/\/$/,'');const response=await fetch(base?base+path:path,{...options,headers});let data={};try{data=await response.json()}catch{}if(!response.ok){const messages={session_full:'接收人数已达到 100 人上限',host_offline:'发送端尚未开启分享，请先让发送端启动摄像头',unauthorized:'连接凭据已失效，请重新加入'};const error=new Error(messages[data.error]||data.error||`服务错误 ${response.status}`);error.status=response.status;throw error}return data}
+function isTransientSignalError(error) {
+  return error.transient === true;
+}
+
+async function api(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (options.body) headers['content-type'] = 'application/json';
+  const base = (window.RTC_CONFIG?.signalBase || '').replace(/\/$/, '');
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (options.signal?.aborted) abort();
+  else options.signal?.addEventListener('abort', abort, { once: true });
+  const timer = setTimeout(abort, 25000); // Server long polls last up to 18 seconds.
+  try {
+    const response = await fetch(base ? base + path : path, { ...options, headers, signal: controller.signal });
+    let data;
+    try { data = await response.json(); }
+    catch {
+      const error = new Error('信令服务返回了无效响应，请检查服务地址或稍后重试');
+      error.transient = response.status === 408 || response.status === 429 || response.status >= 500;
+      throw error;
+    }
+    if (!response.ok) {
+      const messages = {
+        session_full: '接收人数已达到 100 人上限',
+        host_offline: '分享已结束或发送端已离线，请让发送端重新开启并复制链接',
+        unauthorized: '连接凭据已失效，请重新打开发送端分享的链接',
+        origin_not_allowed: '信令服务未允许当前网站地址，请检查 ALLOWED_ORIGIN 配置',
+      };
+      const error = new Error(messages[data.error] || data.error || `服务错误 ${response.status}`);
+      error.status = response.status;
+      error.transient = response.status === 408 || response.status === 429 || response.status >= 500;
+      throw error;
+    }
+    return data;
+  } catch (error) {
+    if (error.name === 'TypeError' || (error.name === 'AbortError' && !options.signal?.aborted)) error.transient = true;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', abort);
+  }
+}
 async function prepareRenderers(){if(!backendChecked){renderers.WebGPU=await webgpu(canvasGPU);renderers.WebGL=webgl(canvasGL);backendChecked=true}$('#gpuAvailability').textContent=renderers.WebGPU?'AVAILABLE':'UNAVAILABLE';$('#glAvailability').textContent=renderers.WebGL?'AVAILABLE':'UNAVAILABLE';$('#rendererChip').textContent=renderers.WebGPU&&renderers.WebGL?'DUAL · GPU + GL':renderers.WebGPU?'WEBGPU ONLY':renderers.WebGL?'WEBGL ONLY':'VIDEO ONLY';$('#gpuLive').textContent=renderers.WebGPU?'READY':'UNAVAILABLE';$('#glLive').textContent=renderers.WebGL?'READY':'UNAVAILABLE';$('#emptyGPU').querySelector('strong').textContent=renderers.WebGPU?'等待视频画面':'WebGPU 不可用';$('#emptyGPU').querySelector('span').textContent=renderers.WebGPU?'开启摄像头或接收端加入后显示':'请换支持 WebGPU 的浏览器/设备';$('#emptyGL').querySelector('strong').textContent=renderers.WebGL?'等待视频画面':'WebGL 不可用';$('#emptyGL').querySelector('span').textContent=renderers.WebGL?'开启摄像头或接收端加入后显示':'请启用浏览器图形加速';$('#gpuDetail').textContent='本设备 WebGPU / WebGL 状态';$('#benchBtn').disabled=!(renderers.WebGPU&&renderers.WebGL);const activeBackends=[renderers.WebGPU&&'WebGPU',renderers.WebGL&&'WebGL'].filter(Boolean);step('stepGpu',activeBackends.length===2?'DUAL ACTIVE':activeBackends.length===1?activeBackends[0].toUpperCase()+' ACTIVE':'VIDEO FALLBACK',activeBackends.length>0);fallbackGPU.style.display=renderers.WebGPU?'none':'block';fallbackGL.style.display=renderers.WebGL?'none':'block';if(video.srcObject){fallbackGPU.srcObject=video.srcObject;fallbackGL.srcObject=video.srcObject;fallbackGPU.play().catch(()=>{});fallbackGL.play().catch(()=>{})}drawIdlePreviews()}
 function setViewerCount(count){viewerCount=Math.max(0,Math.min(100,Number(count)||0));const el=$('#viewerCount');if(el)el.textContent=viewerCount+'/100'}
-function signalSend(type,data=null,targetPeerId=null){if(!sessionId||!sessionToken)return Promise.resolve();const work=signalQueue.then(()=>api(`/api/sessions/${sessionId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${sessionToken}`},body:JSON.stringify({type,data,peerId:targetPeerId})}));signalQueue=work.catch(e=>{if(signalActive)log('信令发送失败：'+e.message,'warn')});return work}
+function signalSend(type, data = null, targetPeerId = null) {
+  if (!sessionId || !sessionToken) return Promise.resolve();
+  const sendingSession = sessionId, sendingToken = sessionToken;
+  // The server deduplicates this ID if a response is lost and the POST is retried.
+  const message = { id: crypto.randomUUID(), type, data, peerId: targetPeerId };
+  const work = signalQueue.then(async () => {
+    for (let attempt = 0; ; attempt++) {
+      if (sessionId !== sendingSession || sessionToken !== sendingToken) return;
+      try {
+        return await api(`/api/sessions/${sendingSession}/messages`, {
+          method: 'POST', headers: { Authorization: `Bearer ${sendingToken}` }, body: JSON.stringify(message),
+        });
+      } catch (error) {
+        if (!isTransientSignalError(error) || attempt >= 3) throw error;
+        await wait(300 * 2 ** attempt);
+      }
+    }
+  });
+  signalQueue = work.catch(error => {
+    if (sessionId === sendingSession && sessionToken === sendingToken) log('信令发送失败：' + error.message, 'warn');
+  });
+  return work;
+}
 async function restartIce(pc,peerId){if(role!=='host'||!signalActive||pc.signalingState==='closed'||pc.__restartInFlight)return;if((pc.__restartAttempts||0)>=3){log('自动重连已尝试 3 次；请确认 TURN 中继已配置，或当前网络允许设备间直连','warn');return}pc.__restartInFlight=true;pc.__restartAttempts=(pc.__restartAttempts||0)+1;try{const offer=await pc.createOffer({iceRestart:true});await pc.setLocalDescription(offer);await signalSend('offer',{type:pc.localDescription.type,sdp:pc.localDescription.sdp},peerId);log('正在自动重建 WebRTC 连接（第 '+pc.__restartAttempts+' 次）','warn')}catch(e){log('自动重连失败：'+e.message,'warn')}finally{pc.__restartInFlight=false}}
-async function createPeer(peerId=null){if(role==='host'&&peerConnections.has(peerId))return peerConnections.get(peerId);if(role==='viewer'&&peerConnection)return peerConnection;let iceServers=[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'}];try{const config=await api('/api/ice-config');if(Array.isArray(config.iceServers)&&config.iceServers.length)iceServers=config.iceServers}catch{}const pc=new RTCPeerConnection({iceServers});if(role==='host')peerConnections.set(peerId,pc);else peerConnection=pc;pc.onicecandidate=e=>{if(e.candidate)signalSend('candidate',e.candidate.toJSON(),role==='host'?peerId:null)};pc.onconnectionstatechange=()=>{const state=pc.connectionState;if(role==='host'){const connected=[...peerConnections.values()].filter(item=>item.connectionState==='connected').length;$('#streamState').textContent=`SENDING · ${connected} / ${viewerCount} VIEWERS`}else if(state==='connected')$('#streamState').textContent='RECEIVING LIVE';if(state==='connected'){pc.__restartAttempts=0;clearTimeout(pc.__restartTimer);step('stepRtc','CONNECTED',true);log('跨设备 WebRTC 已连接')}else if(state==='disconnected'||state==='failed'){if(role==='viewer')$('#streamState').textContent='CONNECTION '+state.toUpperCase();log('跨设备连接中断：'+state,'warn');clearTimeout(pc.__restartTimer);if(role==='host')pc.__restartTimer=setTimeout(()=>restartIce(pc,peerId),state==='failed'?1000:5000)}};if(role==='host'){for(const track of stream.getTracks())pc.addTrack(track,stream)}else{pc.ontrack=async e=>{const received=e.streams[0]||new MediaStream([e.track]);$('#stepCapture .step-name').textContent='远端视频输入';$('#stepCapture .step-detail').textContent='WebRTC · remote MediaStream';step('stepCapture','REMOTE STREAM',true);video.srcObject=received;fallbackGPU.srcObject=received;fallbackGL.srcObject=received;for(const track of received.getTracks())track.onended=()=>{if(track.kind==='video'&&video.srcObject===received){video.srcObject=null;fallbackGPU.srcObject=null;fallbackGL.srcObject=null;fallbackGPU.style.display='none';fallbackGL.style.display='none';window.__faceLandmarks=null;ctxGPU.clearRect(0,0,overlayGPU.width,overlayGPU.height);ctxGL.clearRect(0,0,overlayGL.width,overlayGL.height);$('#emptyGPU').style.display='grid';$('#emptyGL').style.display='grid';$('#emptyGPU').querySelector('strong').textContent='发送端摄像头已关闭';$('#emptyGL').querySelector('strong').textContent='发送端摄像头已关闭';$('#streamState').textContent='VIDEO ENDED'}};video.muted=true;try{await video.play();audioPlayBtn.hidden=!received.getAudioTracks().length}catch{audioPlayBtn.hidden=false;toast('接收画面已连接；点击按钮开启声音')}running=true;showLivePreview();$('#streamState').textContent='RECEIVING LIVE';$('#streamDot').style.background='var(--mint)';$('#streamDot').style.boxShadow='0 0 12px #77f0c080';$('#sizeLabel').textContent=video.videoWidth+' × '+video.videoHeight;log('已接收到远端实时音视频')}}return pc}
+function closePeer(pc) {
+  clearTimeout(pc.__restartTimer);
+  clearTimeout(pc.__connectTimer);
+  pc.onicecandidate = pc.onconnectionstatechange = pc.ontrack = null;
+  pc.close();
+}
+
+async function playReceivedVideo(withAudio = false) {
+  const received = video.srcObject;
+  if (role !== 'viewer' || !received?.getVideoTracks().length) return;
+  video.muted = !withAudio;
+  try {
+    await video.play();
+    if (role !== 'viewer' || video.srcObject !== received) return;
+    showLivePreview();
+    $('#streamState').textContent = 'RECEIVING LIVE';
+    $('#shareStatus').textContent = '正在接收发送端的实时画面';
+    $('#streamDot').style.background = 'var(--mint)';
+    $('#streamDot').style.boxShadow = '0 0 12px #77f0c080';
+    audioPlayBtn.dataset.action = 'audio';
+    audioPlayBtn.textContent = '点击播放接收端声音';
+    audioPlayBtn.hidden = withAudio || !received.getAudioTracks().length;
+  } catch (error) {
+    if (role !== 'viewer' || video.srcObject !== received || error.name === 'AbortError') return;
+    audioPlayBtn.hidden = false;
+    audioPlayBtn.dataset.action = withAudio ? 'audio' : 'video';
+    audioPlayBtn.textContent = withAudio ? '点击播放接收端声音' : '点击播放接收画面';
+    if (withAudio) {
+      video.muted = true;
+      video.play().catch(() => {});
+      toast('声音播放被浏览器阻止，画面继续静音播放');
+    } else {
+      $('#streamState').textContent = 'CLICK TO PLAY';
+      $('#shareStatus').textContent = '视频已到达，浏览器需要点击“播放接收画面”';
+    }
+  }
+}
+
+async function createPeer(peerId = null) {
+  if (role === 'host' && peerConnections.has(peerId)) return peerConnections.get(peerId);
+  if (role === 'viewer' && peerConnection) return peerConnection;
+  const peerSession = sessionId, peerToken = sessionToken, peerRole = role;
+  let iceServers = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
+  try {
+    const config = await api('/api/ice-config');
+    if (Array.isArray(config.iceServers) && config.iceServers.length) iceServers = config.iceServers;
+  } catch (error) {
+    log('连接配置暂不可用，使用默认 STUN：' + error.message, 'warn');
+  }
+  if (sessionId !== peerSession || sessionToken !== peerToken || role !== peerRole) throw new Error('分享已停止');
+  const pc = new RTCPeerConnection({ iceServers });
+  const active = () => sessionId === peerSession && sessionToken === peerToken && pc.signalingState !== 'closed';
+  if (role === 'host') peerConnections.set(peerId, pc);
+  else peerConnection = pc;
+  const hasTurn = iceServers.some(server => [server.urls].flat().some(url => /^turns?:/i.test(url)));
+  pc.__connectTimer = setTimeout(() => {
+    if (!active() || pc.connectionState === 'connected') return;
+    $('#shareStatus').textContent = hasTurn
+      ? '视频连接耗时较长，正在尝试重连；请确认两端保持页面打开。'
+      : '视频连接未建立；当前未配置 TURN 中继。同一 Wi-Fi 也可能开启了设备隔离，请配置 TURN 后重试。';
+    log(hasTurn ? '尚未连通，请检查网络和 TURN 服务' : '当前仅有 STUN；受限网络需要 TURN 中继才能传输画面', 'warn');
+  }, 15000);
+  pc.onicecandidate = event => {
+    if (event.candidate && active()) signalSend('candidate', event.candidate.toJSON(), peerRole === 'host' ? peerId : null).catch(() => {});
+  };
+  pc.onconnectionstatechange = () => {
+    if (!active()) return;
+    const state = pc.connectionState;
+    if (peerRole === 'host') {
+      const connected = [...peerConnections.values()].filter(item => item.connectionState === 'connected').length;
+      $('#streamState').textContent = `SENDING · ${connected} / ${viewerCount} VIEWERS`;
+    }
+    if (state === 'connected') {
+      pc.__restartAttempts = 0;
+      clearTimeout(pc.__restartTimer);
+      clearTimeout(pc.__connectTimer);
+      step('stepRtc', 'CONNECTED', true);
+      log('跨设备 WebRTC 已连接');
+    } else if (state === 'disconnected' || state === 'failed') {
+      if (peerRole === 'viewer') $('#streamState').textContent = 'CONNECTION ' + state.toUpperCase();
+      log('跨设备连接中断：' + state, 'warn');
+      clearTimeout(pc.__restartTimer);
+      if (peerRole === 'host') pc.__restartTimer = setTimeout(() => restartIce(pc, peerId), state === 'failed' ? 1000 : 5000);
+    }
+  };
+  if (role === 'host') {
+    for (const track of stream.getTracks()) pc.addTrack(track, stream);
+  } else {
+    pc.__remoteStream = new MediaStream();
+    pc.ontrack = event => {
+      if (!active()) return;
+      // Keep one stream when browsers deliver separate, streamless audio/video tracks.
+      const received = event.streams[0] || pc.__remoteStream;
+      pc.__remoteStream = received;
+      if (!received.getTracks().includes(event.track)) received.addTrack(event.track);
+      $('#stepCapture .step-name').textContent = '远端视频输入';
+      $('#stepCapture .step-detail').textContent = 'WebRTC · remote MediaStream';
+      step('stepCapture', 'REMOTE STREAM', true);
+      if (video.srcObject !== received) {
+        video.srcObject = received;
+        fallbackGPU.srcObject = received;
+        fallbackGL.srcObject = received;
+        video.muted = true;
+      }
+      event.track.onended = () => {
+        if (!active() || event.track.kind !== 'video' || video.srcObject !== received) return;
+        if (received.getVideoTracks().some(track => track.readyState === 'live')) return;
+        video.srcObject = fallbackGPU.srcObject = fallbackGL.srcObject = null;
+        fallbackGPU.style.display = fallbackGL.style.display = 'none';
+        window.__faceLandmarks = null;
+        ctxGPU.clearRect(0, 0, overlayGPU.width, overlayGPU.height);
+        ctxGL.clearRect(0, 0, overlayGL.width, overlayGL.height);
+        $('#emptyGPU').style.display = $('#emptyGL').style.display = 'grid';
+        $('#emptyGPU').querySelector('strong').textContent = $('#emptyGL').querySelector('strong').textContent = '发送端摄像头已关闭';
+        $('#streamState').textContent = 'VIDEO ENDED';
+      };
+      playReceivedVideo(!video.muted);
+    };
+  }
+  return pc;
+}
 async function flushCandidates(pc,peerId=null){const queue=role==='host'?(peerCandidateQueues.get(peerId)||[]):pendingRemoteCandidates.splice(0);if(role==='host')peerCandidateQueues.delete(peerId);for(const candidate of queue)try{await pc.addIceCandidate(new RTCIceCandidate(candidate))}catch(e){console.warn('ICE candidate rejected',e)}}
-async function onSignal(message){if(message.type==='peer-joined'&&role==='host'){setViewerCount(message.viewerCount);const pc=await createPeer(message.peerId);const offer=await pc.createOffer();await pc.setLocalDescription(offer);await signalSend('offer',{type:pc.localDescription.type,sdp:pc.localDescription.sdp},message.peerId);$('#shareStatus').textContent=`接收端正在加入：${viewerCount}/100，正在建立连接…`;step('stepRtc','CONNECTING',true);return}if(message.type==='offer'&&role==='viewer'){const pc=await createPeer();await pc.setRemoteDescription(new RTCSessionDescription(message.data));await flushCandidates(pc);const answer=await pc.createAnswer();await pc.setLocalDescription(answer);await signalSend('answer',{type:pc.localDescription.type,sdp:pc.localDescription.sdp});step('stepRtc','CONNECTING',true);$('#shareStatus').textContent='已加入分享，正在接收画面…';return}if(message.type==='answer'&&role==='host'){const pc=peerConnections.get(message.peerId);if(!pc)return;await pc.setRemoteDescription(new RTCSessionDescription(message.data));await flushCandidates(pc,message.peerId);return}if(message.type==='candidate'&&message.data){const pc=role==='host'?peerConnections.get(message.peerId):peerConnection;const candidate=new RTCIceCandidate(message.data);const remoteUfrag=pc?.remoteDescription?.sdp.match(/^a=ice-ufrag:(.+)$/m)?.[1];const sameGeneration=!candidate.usernameFragment||!remoteUfrag||candidate.usernameFragment===remoteUfrag;if(pc?.remoteDescription&&sameGeneration)try{await pc.addIceCandidate(candidate)}catch(e){console.warn('ICE candidate rejected',e)}else if(role==='host'){const queue=peerCandidateQueues.get(message.peerId)||[];queue.push(message.data);peerCandidateQueues.set(message.peerId,queue)}else pendingRemoteCandidates.push(message.data);return}if(message.type==='peer-left'&&role==='host'){const pc=peerConnections.get(message.peerId);if(pc){clearTimeout(pc.__restartTimer);pc.onicecandidate=null;pc.close();peerConnections.delete(message.peerId)}peerCandidateQueues.delete(message.peerId);setViewerCount(message.viewerCount);$('#shareStatus').textContent=viewerCount?`接收端 ${viewerCount}/100；分享仍可继续加入`:'暂无接收端；分享仍可继续加入';if(!viewerCount)step('stepRtc','WAITING',true);return}if(message.type==='hangup'||message.type==='peer-left'){toast('分享端已结束连接');stop(false)}}
-async function pollSignals(){if(signalActive)return;signalActive=true;const thisSession=sessionId,thisToken=sessionToken;while(signalActive&&thisSession===sessionId&&thisToken===sessionToken){try{const result=await api(`/api/sessions/${thisSession}/messages`,{headers:{Authorization:`Bearer ${thisToken}`}});if(thisSession!==sessionId||thisToken!==sessionToken)return;for(const message of result.messages){if(thisSession!==sessionId||thisToken!==sessionToken)return;await onSignal(message)}}catch(e){if(signalActive&&thisSession===sessionId&&thisToken===sessionToken){log('云端信令已断开：'+e.message,'warn');toast(e.message);stop(false)}break}}}
+async function onSignal(message){if(message.type==='peer-joined'&&role==='host'){setViewerCount(message.viewerCount);const pc=await createPeer(message.peerId);const offer=await pc.createOffer();await pc.setLocalDescription(offer);await signalSend('offer',{type:pc.localDescription.type,sdp:pc.localDescription.sdp},message.peerId);$('#shareStatus').textContent=`接收端正在加入：${viewerCount}/100，正在建立连接…`;step('stepRtc','CONNECTING',true);return}if(message.type==='offer'&&role==='viewer'){const pc=await createPeer();await pc.setRemoteDescription(new RTCSessionDescription(message.data));await flushCandidates(pc);const answer=await pc.createAnswer();await pc.setLocalDescription(answer);await signalSend('answer',{type:pc.localDescription.type,sdp:pc.localDescription.sdp});step('stepRtc','CONNECTING',true);$('#shareStatus').textContent='已加入分享，正在接收画面…';return}if(message.type==='answer'&&role==='host'){const pc=peerConnections.get(message.peerId);if(!pc)return;await pc.setRemoteDescription(new RTCSessionDescription(message.data));await flushCandidates(pc,message.peerId);return}if(message.type==='candidate'&&message.data){const pc=role==='host'?peerConnections.get(message.peerId):peerConnection;const candidate=new RTCIceCandidate(message.data);const remoteUfrag=pc?.remoteDescription?.sdp.match(/^a=ice-ufrag:(.+)$/m)?.[1];const sameGeneration=!candidate.usernameFragment||!remoteUfrag||candidate.usernameFragment===remoteUfrag;if(pc?.remoteDescription&&sameGeneration)try{await pc.addIceCandidate(candidate)}catch(e){console.warn('ICE candidate rejected',e)}else if(role==='host'){const queue=peerCandidateQueues.get(message.peerId)||[];queue.push(message.data);peerCandidateQueues.set(message.peerId,queue)}else pendingRemoteCandidates.push(message.data);return}if(message.type==='peer-left'&&role==='host'){const pc=peerConnections.get(message.peerId);if(pc){closePeer(pc);peerConnections.delete(message.peerId)}peerCandidateQueues.delete(message.peerId);setViewerCount(message.viewerCount);$('#shareStatus').textContent=viewerCount?`接收端 ${viewerCount}/100；分享仍可继续加入`:'暂无接收端；分享仍可继续加入';if(!viewerCount)step('stepRtc','WAITING',true);return}if(message.type==='hangup'||message.type==='peer-left'){toast('分享端已结束连接');stop(false)}}
+async function pollSignals() {
+  if (signalActive) return;
+  signalActive = true;
+  const thisSession = sessionId, thisToken = sessionToken, generation = ++pollGeneration;
+  const controller = new AbortController();
+  pollController = controller;
+  const active = () => signalActive && generation === pollGeneration && thisSession === sessionId && thisToken === sessionToken;
+  let failures = 0, lastSequence = 0;
+  try {
+    while (active()) {
+      try {
+        const result = await api(`/api/sessions/${thisSession}/messages?after=${lastSequence}`, {
+          headers: { Authorization: `Bearer ${thisToken}` }, signal: controller.signal,
+        });
+        if (!active()) return;
+        if (failures) {
+          log('云端信令已恢复');
+          $('#shareStatus').textContent = role === 'host' ? '分享已恢复，接收端可继续加入' : '信令已恢复，正在接收画面…';
+        }
+        failures = 0;
+        for (const message of result.messages) {
+          if (!active()) return;
+          if (Number.isSafeInteger(message.seq) && message.seq <= lastSequence) continue;
+          try { await onSignal(message); }
+          catch (error) { error.negotiationFailed = true; throw error; }
+          if (Number.isSafeInteger(message.seq)) lastSequence = message.seq;
+        }
+      } catch (error) {
+        if (!active()) return;
+        if (!error.negotiationFailed && isTransientSignalError(error) && ++failures <= 5) {
+          $('#shareStatus').textContent = `信令网络暂时中断，正在自动重连（${failures}/5）…`;
+          log('信令暂时中断，将自动重试：' + error.message, 'warn');
+          await wait(Math.min(500 * 2 ** (failures - 1), 5000));
+          continue;
+        }
+        const reason = '连接已停止：' + error.message;
+        await stop(false);
+        $('#shareStatus').textContent = reason;
+        log(reason, 'warn');
+        toast(reason);
+        return;
+      }
+    }
+  } finally {
+    if (generation === pollGeneration) {
+      signalActive = false;
+      pollController = null;
+    }
+  }
+}
 function startDraw(){running=true;raf=requestAnimationFrame(draw)}
-async function start(){if(running)return;if(!navigator.mediaDevices?.getUserMedia||!window.isSecureContext){toast('请通过 HTTPS 或 localhost 打开页面，并允许摄像头权限');return}startBtn.disabled=true;startBtn.textContent='正在开启摄像头…';try{const videoConstraints={deviceId:cameraSelect.value?{exact:cameraSelect.value}:undefined,width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:60}},audioConstraints=microphoneSelect.value?{deviceId:{exact:microphoneSelect.value},echoCancellation:true,noiseSuppression:true}:{echoCancellation:true,noiseSuppression:true};try{stream=await navigator.mediaDevices.getUserMedia({audio:audioConstraints,video:videoConstraints})}catch(e){log('麦克风不可用，改为仅采集摄像头：'+e.message,'warn');stream=await navigator.mediaDevices.getUserMedia({audio:false,video:videoConstraints})}role='host';$('#stepCapture .step-name').textContent='本机摄像头采集';$('#stepCapture .step-detail').textContent='getUserMedia · local MediaStream';video.srcObject=stream;fallbackGPU.srcObject=stream;fallbackGL.srcObject=stream;video.muted=true;await video.play();step('stepCapture','CAMERA ON',true);if(stream.getAudioTracks().length){audioContext=new AudioContext();const src=audioContext.createMediaStreamSource(stream);analyser=audioContext.createAnalyser();analyser.fftSize=256;audioData=new Uint8Array(analyser.fftSize);src.connect(analyser);audioContext.resume().catch(()=>{});$('#micToggle').disabled=false;$('#micToggle').textContent='MIC · ON'}else{$('#micToggle').disabled=true;$('#micToggle').textContent='MIC · NOT FOUND'}await listCameras();await prepareRenderers();initFaceTracking();showLivePreview();startDraw();const session=await api('/api/sessions',{method:'POST',body:'{}'});sessionId=session.id;sessionToken=session.token;setViewerCount(0);$('#shareAddress').textContent=location.host;$('#roomShare').hidden=false;$('#shareStatus').textContent='局域网分享已开启；接收端打开此链接即可加入。';const shareUrl=new URL(location.href);shareUrl.search='';shareUrl.hash='';shareUrl.searchParams.set('role','viewer');shareUrl.searchParams.set('session',sessionId);$('#copyLinkBtn').dataset.shareUrl=shareUrl.toString();pollSignals();$('#sessionId').textContent='LAN—DIRECT';$('#streamState').textContent='CAMERA LIVE · WAITING PEER';$('#streamDot').style.background='var(--mint)';$('#streamDot').style.boxShadow='0 0 12px #77f0c080';startBtn.textContent='摄像头分享中';startBtn.disabled=true;stopBtn.disabled=false;log('WebRTC 分享已开启；可复制接收链接')}catch(e){console.error(e);toast(e.name==='NotAllowedError'?'请在浏览器设置中允许摄像头，然后刷新重试':e.message||'启动失败');log('启动失败：'+(e.message||e.name),'warn');await stop(true)}finally{if(!running){startBtn.disabled=false;startBtn.textContent='发送端：开启摄像头并分享'}}}
-async function joinSession(){if(running)return;if(!window.isSecureContext){toast('请使用 HTTPS 地址打开接收链接；本地 LAN 模式还需信任服务器证书');return}const inviteSession=new URLSearchParams(location.search).get('session');if(!inviteSession){toast('请使用发送端复制的接收链接');$('#shareStatus').textContent='此链接没有分享标识；请让发送端重新复制接收链接。';return}joinBtn.disabled=true;joinBtn.textContent='正在加入接收…';$('#shareStatus').textContent='正在加入分享…';try{await prepareRenderers();role='viewer';$('#stepCapture .step-name').textContent='远端视频输入';$('#stepCapture .step-detail').textContent='WebRTC · remote MediaStream';const session=await api(`/api/sessions/${encodeURIComponent(inviteSession)}/join`,{method:'POST',body:'{}'});sessionId=inviteSession;sessionToken=session.token;video.srcObject=null;video.muted=false;await listCameras();initFaceTracking();$('#sessionId').textContent='LAN—DIRECT';$('#streamState').textContent='WAITING FOR CAMERA';$('#shareStatus').textContent='已连接发送端，等待视频流…';$('#emptyGPU').style.display=renderers.WebGPU?'grid':'grid';$('#emptyGL').style.display=renderers.WebGL?'grid':'grid';$('#emptyGPU').querySelector('strong').textContent='等待发送端画面';$('#emptyGL').querySelector('strong').textContent='等待发送端画面';$('#emptyGPU').querySelector('span').textContent='加入成功 · 等待视频流';$('#emptyGL').querySelector('span').textContent='加入成功 · 等待视频流';step('stepRtc','WAITING',true);startDraw();stopBtn.disabled=false;startBtn.disabled=true;startBtn.textContent='接收端 · 仅接收';pollSignals();const clean=new URL(location.href);clean.searchParams.set('role','viewer');clean.searchParams.set('session',sessionId);history.replaceState({},'',clean);log('已通过分享链接加入实时接收')}catch(e){console.error(e);toast(e.message||'加入失败');$('#shareStatus').textContent='加入失败：'+(e.message||'请检查分享链接是否有效、信令服务是否在线，以及 TURN 是否已配置');role=null}finally{joinBtn.disabled=false;joinBtn.textContent='作为接收端加入'}}
-async function stop(notify=true){const oldSession=sessionId,oldToken=sessionToken;if(notify&&oldSession&&oldToken)fetch(`${(window.RTC_CONFIG?.signalBase||'').replace(/\/$/,'')}/api/sessions/${oldSession}/leave`,{method:'POST',headers:{Authorization:`Bearer ${oldToken}`},keepalive:true}).catch(()=>{});signalActive=false;running=false;cancelAnimationFrame(raf);raf=0;if(peerConnection){peerConnection.onicecandidate=null;peerConnection.close();peerConnection=null}for(const pc of peerConnections.values()){pc.onicecandidate=null;pc.close()}peerConnections.clear();peerCandidateQueues.clear();setViewerCount(0);pendingRemoteCandidates=[];if(faceLandmarker){faceLandmarker.close();faceLandmarker=null}window.__faceLandmarks=null;ctxGPU.clearRect(0,0,overlayGPU.width,overlayGPU.height);ctxGL.clearRect(0,0,overlayGL.width,overlayGL.height);if(audioContext){audioContext.close();audioContext=null}analyser=null;audioData=null;$('#faceStatus').textContent='MODEL · IDLE';$('#faceHint').textContent='贴纸会在收到摄像头画面后跟随人脸';$('#micLevel').style.width='0%';$('#micToggle').disabled=true;$('#micToggle').textContent='MIC · OFF';if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;fallbackGPU.srcObject=null;fallbackGL.srcObject=null;fallbackGPU.style.display='none';fallbackGL.style.display='none';video.muted=true;canvasGPU.style.visibility='visible';canvasGL.style.visibility='visible';if(pc1)pc1.close();if(pc2)pc2.close();pc1=pc2=null;sessionId='';sessionToken='';role=null;renderer=null;$('#streamState').textContent='STREAM OFFLINE';$('#streamDot').style.background='#526577';$('#streamDot').style.boxShadow='none';$('#gpuBenchFps').textContent=$('#gpuBenchMs').textContent=$('#glBenchFps').textContent=$('#glBenchMs').textContent='—';$('#sizeLabel').textContent='— × —';$('#sessionId').textContent='RTC—STANDBY';$('#rendererChip').textContent=renderers.WebGPU&&renderers.WebGL?'DUAL · WAITING':'PARTIAL · WAITING';$('#emptyGPU').style.display='grid';$('#emptyGL').style.display='grid';$('#emptyGPU').querySelector('strong').textContent='等待视频画面';$('#emptyGL').querySelector('strong').textContent='等待视频画面';$('#emptyGPU').querySelector('span').textContent='开启摄像头或接收端加入后显示';$('#emptyGL').querySelector('span').textContent='开启摄像头或接收端加入后显示';ctxGPU.clearRect(0,0,overlayGPU.width,overlayGPU.height);ctxGL.clearRect(0,0,overlayGL.width,overlayGL.height);$('#roomShare').hidden=true;audioPlayBtn.hidden=true;$('#shareStatus').textContent='发送端点击“开启摄像头并分享”；接收端打开发送端复制的链接。';startBtn.textContent='发送端：开启摄像头并分享';startBtn.disabled=false;stopBtn.disabled=true;joinBtn.disabled=false;joinBtn.textContent='作为接收端加入';$('#stepCapture .step-name').textContent='摄像头采集';$('#stepCapture .step-detail').textContent='getUserMedia · MediaStream';step('stepCapture','IDLE',false);step('stepRtc','IDLE',false);step('stepGpu','IDLE',false);step('stepCanvas','IDLE',false);if(notify)log('分享或摄像头已停止','warn')}
-startBtn.onclick=start;joinBtn.onclick=joinSession;stopBtn.onclick=()=>stop();audioPlayBtn.onclick=async()=>{try{video.muted=false;await video.play();audioPlayBtn.hidden=true}catch{video.muted=true;toast('无法播放声音，请检查设备音量')}};$('#copyLinkBtn').onclick=async()=>{const url=$('#copyLinkBtn').dataset.shareUrl;if(!url)return;try{await navigator.clipboard.writeText(url);toast('接收链接已复制')}catch{prompt('复制此链接到另一台设备：',url)}};$('#benchBtn').onclick=benchmark;strength.oninput=()=>{$('#strengthValue').textContent=strength.value+'%';strength.style.background=`linear-gradient(90deg,var(--mint) 0 ${strength.value}%,#263747 ${strength.value}%)`;drawIdlePreviews()};window.addEventListener('resize',drawIdlePreviews);cameraSelect.onchange=()=>{if(role==='host'&&running){stop(false);toast('摄像头已切换，请重新开启并分享')}};microphoneSelect.onchange=()=>{if(role==='host'&&running){stop(false);toast('麦克风已切换，请重新开启并分享')}};$('#micToggle').onclick=()=>{const t=stream?.getAudioTracks()[0];if(t){t.enabled=!t.enabled;$('#micToggle').textContent=t.enabled?'MIC · ON':'MIC · MUTED';log(t.enabled?'麦克风已开启':'麦克风已静音','warn')}};document.querySelectorAll('[data-sticker]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-sticker]').forEach(x=>x.classList.remove('active'));b.classList.add('active');sticker=b.dataset.sticker;drawIdlePreviews()});drawIdlePreviews();listCameras();const inviteRole=new URLSearchParams(location.search).get('role');if(inviteRole==='viewer')joinSession()})();
+async function start(){if(running)return;if(!navigator.mediaDevices?.getUserMedia||!window.isSecureContext){toast('请通过 HTTPS 或 localhost 打开页面，并允许摄像头权限');return}startBtn.disabled=true;startBtn.textContent='正在开启摄像头…';try{const videoConstraints={deviceId:cameraSelect.value?{exact:cameraSelect.value}:undefined,width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:60}},audioConstraints=microphoneSelect.value?{deviceId:{exact:microphoneSelect.value},echoCancellation:true,noiseSuppression:true}:{echoCancellation:true,noiseSuppression:true};try{stream=await navigator.mediaDevices.getUserMedia({audio:audioConstraints,video:videoConstraints})}catch(e){log('麦克风不可用，改为仅采集摄像头：'+e.message,'warn');stream=await navigator.mediaDevices.getUserMedia({audio:false,video:videoConstraints})}role='host';$('#stepCapture .step-name').textContent='本机摄像头采集';$('#stepCapture .step-detail').textContent='getUserMedia · local MediaStream';video.srcObject=stream;fallbackGPU.srcObject=stream;fallbackGL.srcObject=stream;video.muted=true;await video.play();step('stepCapture','CAMERA ON',true);if(stream.getAudioTracks().length){audioContext=new AudioContext();const src=audioContext.createMediaStreamSource(stream);analyser=audioContext.createAnalyser();analyser.fftSize=256;audioData=new Uint8Array(analyser.fftSize);src.connect(analyser);audioContext.resume().catch(()=>{});$('#micToggle').disabled=false;$('#micToggle').textContent='MIC · ON'}else{$('#micToggle').disabled=true;$('#micToggle').textContent='MIC · NOT FOUND'}await listCameras();await prepareRenderers();initFaceTracking();showLivePreview();startDraw();const session=await api('/api/sessions',{method:'POST',body:'{}'});sessionId=session.id;sessionToken=session.token;setViewerCount(0);$('#shareAddress').textContent=location.host;$('#roomShare').hidden=false;$('#shareStatus').textContent='视频分享已开启；接收端打开此链接即可加入。';const shareUrl=new URL(location.href);shareUrl.search='';shareUrl.hash='';shareUrl.searchParams.set('role','viewer');shareUrl.searchParams.set('session',sessionId);$('#copyLinkBtn').dataset.shareUrl=shareUrl.toString();pollSignals();$('#sessionId').textContent='RTC—SHARING';$('#streamState').textContent='CAMERA LIVE · WAITING PEER';$('#streamDot').style.background='var(--mint)';$('#streamDot').style.boxShadow='0 0 12px #77f0c080';startBtn.textContent='摄像头分享中';startBtn.disabled=true;stopBtn.disabled=false;log('WebRTC 分享已开启；可复制接收链接')}catch(e){console.error(e);toast(e.name==='NotAllowedError'?'请在浏览器设置中允许摄像头，然后刷新重试':e.message||'启动失败');log('启动失败：'+(e.message||e.name),'warn');await stop(true)}finally{if(!running){startBtn.disabled=false;startBtn.textContent='发送端：开启摄像头并分享'}}}
+async function joinSession(){if(running)return;if(!window.isSecureContext){toast('请使用 HTTPS 地址打开接收链接；本地 LAN 模式还需信任服务器证书');return}const inviteSession=new URLSearchParams(location.search).get('session');if(!inviteSession){toast('请使用发送端复制的接收链接');$('#shareStatus').textContent='此链接没有分享标识；请让发送端重新复制接收链接。';return}joinBtn.disabled=true;joinBtn.textContent='正在加入接收…';$('#shareStatus').textContent='正在加入分享…';try{await prepareRenderers();role='viewer';$('#stepCapture .step-name').textContent='远端视频输入';$('#stepCapture .step-detail').textContent='WebRTC · remote MediaStream';const session=await api(`/api/sessions/${encodeURIComponent(inviteSession)}/join`,{method:'POST',body:'{}'});sessionId=inviteSession;sessionToken=session.token;video.srcObject=null;video.muted=false;await listCameras();initFaceTracking();$('#sessionId').textContent='RTC—RECEIVING';$('#streamState').textContent='WAITING FOR CAMERA';$('#shareStatus').textContent='已连接发送端，等待视频流…';$('#emptyGPU').style.display='grid';$('#emptyGL').style.display='grid';$('#emptyGPU').querySelector('strong').textContent='等待发送端画面';$('#emptyGL').querySelector('strong').textContent='等待发送端画面';$('#emptyGPU').querySelector('span').textContent='加入成功 · 等待视频流';$('#emptyGL').querySelector('span').textContent='加入成功 · 等待视频流';step('stepRtc','WAITING',true);startDraw();stopBtn.disabled=false;startBtn.disabled=true;startBtn.textContent='接收端 · 仅接收';pollSignals();const clean=new URL(location.href);clean.searchParams.set('role','viewer');clean.searchParams.set('session',sessionId);history.replaceState({},'',clean);log('已通过分享链接加入实时接收')}catch(e){console.error(e);toast(e.message||'加入失败');$('#shareStatus').textContent='加入失败：'+(e.message||'请检查分享链接是否有效、信令服务是否在线，以及 TURN 是否已配置');role=null}finally{joinBtn.disabled=false;joinBtn.textContent='作为接收端加入'}}
+async function stop(notify=true){const oldSession=sessionId,oldToken=sessionToken;if(notify&&oldSession&&oldToken)fetch(`${(window.RTC_CONFIG?.signalBase||'').replace(/\/$/,'')}/api/sessions/${oldSession}/leave`,{method:'POST',headers:{Authorization:`Bearer ${oldToken}`},keepalive:true}).catch(()=>{});signalActive=false;pollGeneration++;pollController?.abort();pollController=null;signalQueue=Promise.resolve();running=false;cancelAnimationFrame(raf);raf=0;if(peerConnection){closePeer(peerConnection);peerConnection=null}for(const pc of peerConnections.values())closePeer(pc);peerConnections.clear();peerCandidateQueues.clear();setViewerCount(0);pendingRemoteCandidates=[];if(faceLandmarker){faceLandmarker.close();faceLandmarker=null}window.__faceLandmarks=null;ctxGPU.clearRect(0,0,overlayGPU.width,overlayGPU.height);ctxGL.clearRect(0,0,overlayGL.width,overlayGL.height);if(audioContext){audioContext.close();audioContext=null}analyser=null;audioData=null;$('#faceStatus').textContent='MODEL · IDLE';$('#faceHint').textContent='贴纸会在收到摄像头画面后跟随人脸';$('#micLevel').style.width='0%';$('#micToggle').disabled=true;$('#micToggle').textContent='MIC · OFF';if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;fallbackGPU.srcObject=null;fallbackGL.srcObject=null;fallbackGPU.style.display='none';fallbackGL.style.display='none';video.muted=true;canvasGPU.style.visibility='visible';canvasGL.style.visibility='visible';if(pc1)pc1.close();if(pc2)pc2.close();pc1=pc2=null;sessionId='';sessionToken='';role=null;renderer=null;$('#streamState').textContent='STREAM OFFLINE';$('#streamDot').style.background='#526577';$('#streamDot').style.boxShadow='none';$('#gpuBenchFps').textContent=$('#gpuBenchMs').textContent=$('#glBenchFps').textContent=$('#glBenchMs').textContent='—';$('#sizeLabel').textContent='— × —';$('#sessionId').textContent='RTC—STANDBY';$('#rendererChip').textContent=renderers.WebGPU&&renderers.WebGL?'DUAL · WAITING':'PARTIAL · WAITING';$('#emptyGPU').style.display='grid';$('#emptyGL').style.display='grid';$('#emptyGPU').querySelector('strong').textContent='等待视频画面';$('#emptyGL').querySelector('strong').textContent='等待视频画面';$('#emptyGPU').querySelector('span').textContent='开启摄像头或接收端加入后显示';$('#emptyGL').querySelector('span').textContent='开启摄像头或接收端加入后显示';ctxGPU.clearRect(0,0,overlayGPU.width,overlayGPU.height);ctxGL.clearRect(0,0,overlayGL.width,overlayGL.height);$('#roomShare').hidden=true;audioPlayBtn.hidden=true;$('#shareStatus').textContent='发送端点击“开启摄像头并分享”；接收端打开发送端复制的链接。';startBtn.textContent='发送端：开启摄像头并分享';startBtn.disabled=false;stopBtn.disabled=true;joinBtn.disabled=false;joinBtn.textContent='作为接收端加入';$('#stepCapture .step-name').textContent='摄像头采集';$('#stepCapture .step-detail').textContent='getUserMedia · MediaStream';step('stepCapture','IDLE',false);step('stepRtc','IDLE',false);step('stepGpu','IDLE',false);step('stepCanvas','IDLE',false);if(notify)log('分享或摄像头已停止','warn')}
+startBtn.onclick=start;joinBtn.onclick=joinSession;stopBtn.onclick=()=>stop();audioPlayBtn.onclick=()=>playReceivedVideo(audioPlayBtn.dataset.action!=='video');$('#copyLinkBtn').onclick=async()=>{const url=$('#copyLinkBtn').dataset.shareUrl;if(!url)return;try{await navigator.clipboard.writeText(url);toast('接收链接已复制')}catch{prompt('复制此链接到另一台设备：',url)}};$('#benchBtn').onclick=benchmark;strength.oninput=()=>{$('#strengthValue').textContent=strength.value+'%';strength.style.background=`linear-gradient(90deg,var(--mint) 0 ${strength.value}%,#263747 ${strength.value}%)`;drawIdlePreviews()};window.addEventListener('resize',drawIdlePreviews);cameraSelect.onchange=()=>{if(role==='host'&&running){stop(false);toast('摄像头已切换，请重新开启并分享')}};microphoneSelect.onchange=()=>{if(role==='host'&&running){stop(false);toast('麦克风已切换，请重新开启并分享')}};$('#micToggle').onclick=()=>{const t=stream?.getAudioTracks()[0];if(t){t.enabled=!t.enabled;$('#micToggle').textContent=t.enabled?'MIC · ON':'MIC · MUTED';log(t.enabled?'麦克风已开启':'麦克风已静音','warn')}};document.querySelectorAll('[data-sticker]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-sticker]').forEach(x=>x.classList.remove('active'));b.classList.add('active');sticker=b.dataset.sticker;drawIdlePreviews()});drawIdlePreviews();listCameras();const invite=new URLSearchParams(location.search);if(invite.get('role')==='viewer'||invite.has('session'))joinSession()})();
 </script></body></html>
