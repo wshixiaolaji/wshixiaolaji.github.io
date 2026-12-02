@@ -30,6 +30,22 @@ async function makeIceServers(env) {
     { urls: "stun:stun.l.google.com:19302" },
     { urls: "stun:stun1.l.google.com:19302" },
   ];
+  // Cloudflare Realtime issues short-lived credentials; its key stays in Worker secrets.
+  if (env.TURN_KEY_ID || env.TURN_KEY_API_TOKEN) {
+    if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) throw new Error("turn_key_incomplete");
+    const response = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(env.TURN_KEY_ID)}/credentials/generate-ice-servers`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.TURN_KEY_API_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ ttl: 3600 }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) throw new Error("turn_credentials_failed");
+    const data = await response.json();
+    if (!Array.isArray(data.iceServers) || !data.iceServers.some(server => [server.urls].flat().some(url => /^turns?:/i.test(url)))) {
+      throw new Error("turn_credentials_invalid");
+    }
+    return [...servers, ...data.iceServers];
+  }
   const urls = (env.TURN_URLS || "").split(",").map((url) => url.trim()).filter(Boolean);
   if (!urls.length || !env.TURN_SHARED_SECRET) return servers;
 
@@ -73,7 +89,7 @@ export default {
     if (!match) return withCors(json({ error: "not_found" }, 404), origin, env);
     const id = match[1].toLowerCase();
     const stub = env.SESSIONS.get(env.SESSIONS.idFromName(id));
-    return withCors(await stub.fetch(new Request(`https://session.internal${url.pathname}`, request)), origin, env);
+    return withCors(await stub.fetch(new Request(`https://session.internal${url.pathname}${url.search}`, request)), origin, env);
   },
 };
 
@@ -101,24 +117,34 @@ export class SessionCoordinator {
   }
 
   enqueue(peer, message) {
-    peer.queue.push(message);
+    this.sequenceMessages(peer);
+    peer.queue.push({ ...message, seq: ++peer.nextMessageSeq });
     this.wake(peer.key);
   }
 
-  async poll(peer) {
+  sequenceMessages(peer) {
+    peer.nextMessageSeq ||= 0;
+    for (const message of peer.queue) if (!message.seq) message.seq = ++peer.nextMessageSeq;
+  }
+
+  async poll(peer, after = null) {
+    this.sequenceMessages(peer);
+    if (after !== null) peer.queue = peer.queue.filter(message => message.seq > after);
     if (!peer.queue.length) {
+      this.wake(peer.key); // Release a superseded poll after a connection drops.
       await new Promise((resolve) => {
-        const timer = setTimeout(() => {
-          this.waiters.delete(peer.key);
-          resolve();
-        }, 18000);
-        this.waiters.set(peer.key, () => {
+        const done = () => {
+          if (this.waiters.get(peer.key) === done) this.waiters.delete(peer.key);
           clearTimeout(timer);
           resolve();
-        });
+        };
+        const timer = setTimeout(done, 18000);
+        this.waiters.set(peer.key, done);
       });
     }
-    const messages = peer.queue.splice(0);
+    // New clients acknowledge the last processed sequence on their next poll.
+    // Retain unacknowledged messages so a lost HTTP response cannot lose an offer.
+    const messages = after === null ? peer.queue.splice(0) : peer.queue.slice();
     await this.save();
     return messages;
   }
@@ -186,11 +212,19 @@ export class SessionCoordinator {
       if (!peer) return json({ error: "unauthorized" }, 401);
       await this.save();
 
-      if (request.method === "GET" && suffix === "messages") return json({ messages: await this.poll(peer.state) });
+      if (request.method === "GET" && suffix === "messages") {
+        const after = url.searchParams.has("after") ? Number(url.searchParams.get("after")) : null;
+        if (after !== null && (!Number.isSafeInteger(after) || after < 0)) return json({ error: "bad_cursor" }, 400);
+        return json({ messages: await this.poll(peer.state, after) });
+      }
       if (request.method === "POST" && suffix === "messages") {
         let message;
         try { message = await request.json(); } catch { return json({ error: "invalid_json" }, 400); }
         if (!["offer", "answer", "candidate"].includes(message.type)) return json({ error: "bad_message_type" }, 400);
+        if (message.id !== undefined && (typeof message.id !== "string" || !message.id.length || message.id.length > 64)) return json({ error: "bad_message_id" }, 400);
+        // A client may retry after the POST succeeds but its response is lost.
+        const recentIds = peer.state.recentMessageIds ||= [];
+        if (message.id && recentIds.includes(message.id)) return json({ ok: true }, 202);
         if (peer.role === "host") {
           if (!["offer", "candidate"].includes(message.type)) return json({ error: "bad_message_role" }, 400);
           const target = this.session.viewers[message.peerId];
@@ -199,6 +233,10 @@ export class SessionCoordinator {
         } else {
           if (!["answer", "candidate"].includes(message.type)) return json({ error: "bad_message_role" }, 400);
           this.enqueue(this.session.host, { type: message.type, data: message.data ?? null, peerId: peer.id });
+        }
+        if (message.id) {
+          recentIds.push(message.id);
+          if (recentIds.length > 256) recentIds.shift();
         }
         await this.save();
         return json({ ok: true }, 202);

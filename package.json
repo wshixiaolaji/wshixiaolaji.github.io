@@ -1,0 +1,11 @@
+{
+  "name": "rtc-gpu-studio",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/receiver.test.cjs tests/worker.test.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}

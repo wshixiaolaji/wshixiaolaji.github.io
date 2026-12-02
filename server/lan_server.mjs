@@ -39,24 +39,33 @@ function peerFor(room, req) {
 }
 
 function enqueue(peer, message) {
-  peer.queue.push(message);
+  sequenceMessages(peer);
+  peer.queue.push({ ...message, seq: ++peer.nextMessageSeq });
   peer.waiter?.();
   peer.waiter = null;
 }
 
-async function poll(peer) {
-  if (peer.queue.length) return peer.queue.splice(0);
-  await new Promise(resolveWait => {
-    const timeout = setTimeout(() => {
-      peer.waiter = null;
-      resolveWait();
-    }, 18_000);
-    peer.waiter = () => {
-      clearTimeout(timeout);
-      resolveWait();
-    };
-  });
-  return peer.queue.splice(0);
+function sequenceMessages(peer) {
+  peer.nextMessageSeq ||= 0;
+  for (const message of peer.queue) if (!message.seq) message.seq = ++peer.nextMessageSeq;
+}
+
+async function poll(peer, after = null) {
+  sequenceMessages(peer);
+  if (after !== null) peer.queue = peer.queue.filter(message => message.seq > after);
+  if (!peer.queue.length) {
+    peer.waiter?.();
+    await new Promise(resolveWait => {
+      const done = () => {
+        if (peer.waiter === done) peer.waiter = null;
+        clearTimeout(timeout);
+        resolveWait();
+      };
+      const timeout = setTimeout(done, 18_000);
+      peer.waiter = done;
+    });
+  }
+  return after === null ? peer.queue.splice(0) : peer.queue.slice();
 }
 
 const MAX_VIEWERS = 100;
@@ -125,11 +134,16 @@ const server = createServer(async (req, res) => {
       const peer = peerFor(session, req);
       if (!peer) return json(res, 401, { error: 'unauthorized' });
       if (req.method === 'GET' && sessionMatch[2] === 'messages') {
-        return json(res, 200, { messages: await poll(peer.state) });
+        const after = url.searchParams.has('after') ? Number(url.searchParams.get('after')) : null;
+        if (after !== null && (!Number.isSafeInteger(after) || after < 0)) return json(res, 400, { error: 'bad_cursor' });
+        return json(res, 200, { messages: await poll(peer.state, after) });
       }
       if (req.method === 'POST' && sessionMatch[2] === 'messages') {
         const message = await body(req);
         if (!['offer', 'answer', 'candidate'].includes(message.type)) return json(res, 400, { error: 'bad_message_type' });
+        if (message.id !== undefined && (typeof message.id !== 'string' || !message.id.length || message.id.length > 64)) return json(res, 400, { error: 'bad_message_id' });
+        const recentIds = peer.state.recentMessageIds ||= [];
+        if (message.id && recentIds.includes(message.id)) return json(res, 202, { ok: true });
         if (peer.role === 'host') {
           if (!['offer', 'candidate'].includes(message.type)) return json(res, 400, { error: 'bad_message_role' });
           const target = session.viewers.get(message.peerId);
@@ -138,6 +152,10 @@ const server = createServer(async (req, res) => {
         } else {
           if (!['answer', 'candidate'].includes(message.type)) return json(res, 400, { error: 'bad_message_role' });
           enqueue(session.host, { type: message.type, data: message.data ?? null, peerId: peer.id });
+        }
+        if (message.id) {
+          recentIds.push(message.id);
+          if (recentIds.length > 256) recentIds.shift();
         }
         return json(res, 202, { ok: true });
       }
