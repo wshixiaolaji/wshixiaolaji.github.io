@@ -8,17 +8,17 @@
 
 1. 在 Cloudflare 控制台进入 **Realtime → TURN Server**，选择创建 TURN key。
 2. 保存新建密钥的 ID 与 secret；secret 仅创建时显示一次。详见[官方创建步骤](https://developers.cloudflare.com/realtime/turn/generate-credentials/)。
-3. 回到 **Workers & Pages → rtc-gpu-studio-signal → Settings → Variables and Secrets**，新增以下两项，类型均可选择 **Secret**：
+3. 回到 **Workers & Pages → rtc-gpu-studio-signal → Settings → Variables and Secrets**，新增以下两项。ID 可使用普通变量；API Token 必须选择 **Secret**：
 
    | 名称 | 填入内容 |
    | --- | --- |
    | `TURN_KEY_ID` | TURN key 的 ID（API 返回字段为 `uid`） |
    | `TURN_KEY_API_TOKEN` | TURN key 的 secret |
 
-4. 保存并部署变量。此模式下 `TURN_URLS` 可以保持为空，也不需要 `TURN_SHARED_SECRET`。不要把 key secret 写入 `dist/config.js`、仓库或聊天。
+4. 保存并部署变量。此模式下 `TURN_URLS` 可以保持为空，也不需要 `TURN_SHARED_SECRET`。不要把 key secret 写入 `dist/config.js`、仓库或聊天。仅修改控制台变量时，点击控制台的 Deploy 即可，无需再运行 GitHub Actions。
 5. 合并本次修复代码，然后在 GitHub 仓库 **Actions → Deploy signaling Worker → Run workflow** 部署新版 Worker。GitHub Pages 会发布合并后的前端。两个部分都部署完成后，重新打开发送端并生成新链接。
 
-Worker 会在服务端调用 Cloudflare 的 `generate-ice-servers` 接口，向浏览器返回有效期一小时的临时用户名和密码，不会向浏览器返回 TURN key secret。已有 coturn 配置也可继续使用；同时配置两种方式时优先使用 Cloudflare Realtime。
+Worker 会在服务端调用 Cloudflare 的 `generate-ice-servers` 接口，向浏览器返回有效期一小时的临时用户名和密码，不会向浏览器返回 TURN key secret。已有 coturn 配置也可继续使用；同时配置两种方式时优先使用 Cloudflare Realtime。仓库已设置 `keep_vars = true`，后续 GitHub Actions 发布会保留控制台中设置的变量，避免 TURN key ID 被旧部署配置清除。
 
 ## 已有 coturn 服务
 
