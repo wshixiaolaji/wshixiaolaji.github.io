@@ -1,6 +1,7 @@
 name = "rtc-gpu-studio-signal"
 main = "worker.js"
 compatibility_date = "2026-11-04"
+keep_vars = true
 
 [[durable_objects.bindings]]
 name = "SESSIONS"
@@ -12,8 +13,7 @@ new_sqlite_classes = ["SessionCoordinator"]
 
 [vars]
 ALLOWED_ORIGIN = "https://wshixiaolaji.github.io"
-TURN_URLS = ""
-
-# Managed TURN: add TURN_KEY_ID and TURN_KEY_API_TOKEN as Worker secrets.
+# Keep dashboard TURN settings on subsequent GitHub Actions deployments.
+# Managed TURN: configure TURN_KEY_ID and the TURN_KEY_API_TOKEN secret in the dashboard.
 # When both are present, the Worker fetches temporary Cloudflare Realtime credentials.
 # Alternatively, set TURN_URLS and add TURN_SHARED_SECRET for a coturn server.
